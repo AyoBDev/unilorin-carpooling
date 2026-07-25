@@ -1,0 +1,172 @@
+name: Build & Deploy
+
+# Builds the Lambda bundle on every push to master, deploys it to the DEV
+# environment automatically, and deploys to PRODUCTION only after a manual
+# approval in the GitHub "production" environment.
+#
+# Deploy method: fast `aws lambda update-function-code` (code only). Infra
+# changes (new resources, env vars, IAM) are still applied via Terraform
+# out-of-band — this pipeline only ships new function code.
+#
+# Required GitHub secrets:
+#   AWS_ACCESS_KEY_ID_DEV / AWS_SECRET_ACCESS_KEY_DEV       (unilorin-dev account)
+#   AWS_ACCESS_KEY_ID_PROD / AWS_SECRET_ACCESS_KEY_PROD     (production account)
+# Configure a GitHub Environment named "production" with a required reviewer
+# so the production job pauses for manual approval.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch: {}   # allow manual runs from the Actions tab
+
+env:
+  AWS_REGION: eu-west-1
+  NODE_VERSION: '20'
+
+concurrency:
+  # One deploy at a time; a newer push supersedes an in-flight run.
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Lambda bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Lint (non-blocking)
+        working-directory: backend
+        run: npm run lint || echo "::warning::Lint reported issues (non-blocking)"
+
+      - name: Test (non-blocking)
+        working-directory: backend
+        run: npm test || echo "::warning::Tests failed or unrunnable (non-blocking)"
+
+      - name: Build lambda.zip
+        run: ./scripts/build-lambda.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lambda-zip
+          path: backend/dist/lambda.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy-dev:
+    name: Deploy to DEV
+    needs: build
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: lambda-zip
+          path: dist
+
+      - name: Configure AWS credentials (dev)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_DEV }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_DEV }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update dev Lambda functions
+        run: |
+          set -euo pipefail
+          ZIP=fileb://dist/lambda.zip
+          FUNCTIONS=(
+            carpool-dev-api
+            carpool-dev-dynamodb-stream
+            carpool-dev-sqs-notification
+            carpool-dev-expire-rides
+            carpool-dev-ride-reminders
+            carpool-dev-mark-no-shows
+            carpool-dev-daily-report
+            carpool-dev-cleanup-data
+            carpool-dev-cleanup-sessions
+          )
+          for fn in "${FUNCTIONS[@]}"; do
+            echo "::group::Updating $fn"
+            aws lambda update-function-code \
+              --function-name "$fn" \
+              --zip-file "$ZIP" \
+              --region "$AWS_REGION" \
+              --publish \
+              --output json | jq -r '"\(.FunctionName): \(.LastUpdateStatus)"'
+            aws lambda wait function-updated --function-name "$fn" --region "$AWS_REGION"
+            echo "::endgroup::"
+          done
+
+      - name: Smoke test dev API
+        run: |
+          set -euo pipefail
+          URL="https://jk4sd35xw3.execute-api.eu-west-1.amazonaws.com/dev/api/v1/health"
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$URL" || echo "000")
+            echo "health check attempt $i -> $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 5
+          done
+          echo "::error::Dev health check did not return 200"
+          exit 1
+
+  deploy-production:
+    name: Deploy to PRODUCTION
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    # The "production" GitHub Environment must have a required reviewer.
+    # This job pauses here until a maintainer approves the deployment.
+    environment: production
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: lambda-zip
+          path: dist
+
+      - name: Configure AWS credentials (production)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_PROD }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update production Lambda functions
+        run: |
+          set -euo pipefail
+          ZIP=fileb://dist/lambda.zip
+          FUNCTIONS=(
+            carpool-production-api
+            carpool-production-dynamodb-stream
+            carpool-production-sqs-notification
+            carpool-production-expire-rides
+            carpool-production-ride-reminders
+            carpool-production-mark-no-shows
+            carpool-production-daily-report
+            carpool-production-cleanup-data
+            carpool-production-cleanup-sessions
+          )
+          for fn in "${FUNCTIONS[@]}"; do
+            echo "::group::Updating $fn"
+            aws lambda update-function-code \
+              --function-name "$fn" \
+              --zip-file "$ZIP" \
+              --region "$AWS_REGION" \
+              --publish \
+              --output json | jq -r '"\(.FunctionName): \(.LastUpdateStatus)"'
+            aws lambda wait function-updated --function-name "$fn" --region "$AWS_REGION"
+            echo "::endgroup::"
+          done
