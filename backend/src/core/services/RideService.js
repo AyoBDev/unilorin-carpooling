@@ -540,7 +540,7 @@ class RideService {
       const paginatedRides = rides.slice(startIndex, startIndex + limit);
 
       return {
-        rides: paginatedRides,
+        rides: this._sanitizeRides(paginatedRides),
         pagination: {
           page,
           limit,
@@ -649,7 +649,7 @@ class RideService {
       const paginatedRides = rides.slice(startIndex, startIndex + limit);
 
       return {
-        rides: paginatedRides,
+        rides: this._sanitizeRides(paginatedRides),
         pagination: {
           page,
           limit,
@@ -1779,6 +1779,55 @@ class RideService {
     });
 
     return instances;
+  }
+
+  /**
+   * Strip internal single-table and any sensitive attributes from a raw
+   * ride item before it is returned in an API response. DynamoDB
+   * single-table design stores composite keys and GSI attributes on every
+   * item; these must never leak to clients. This is a defence-in-depth
+   * complement to the entityType filter applied at the repository layer.
+   * @param {Object} ride - Raw ride item.
+   * @returns {Object|null} Sanitized ride, or null if input is falsy.
+   * @private
+   */
+  _sanitizeRide(ride) {
+    if (!ride || typeof ride !== 'object') return ride;
+
+    const {
+      PK,
+      SK,
+      GSI1PK,
+      GSI1SK,
+      GSI2PK,
+      GSI2SK,
+      GSI3PK,
+      GSI3SK,
+      GSI4PK,
+      GSI4SK,
+      entityType,
+      EntityType,
+      // Guard against any user/sensitive fields ever appearing on a ride
+      // item; these belong to no ride and must never be serialized.
+      passwordHash,
+      refreshTokens,
+      emailVerificationToken,
+      verificationTokenExpiry,
+      ...safe
+    } = ride;
+
+    return safe;
+  }
+
+  /**
+   * Sanitize an array of ride items.
+   * @param {Object[]} rides
+   * @returns {Object[]}
+   * @private
+   */
+  _sanitizeRides(rides) {
+    if (!Array.isArray(rides)) return rides;
+    return rides.map((r) => this._sanitizeRide(r));
   }
 }
 

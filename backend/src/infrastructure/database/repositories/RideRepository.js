@@ -381,11 +381,17 @@ class RideRepository {
         TableName: this.tableName,
         IndexName: GSI.GSI2,
         KeyConditionExpression: 'GSI2PK = :date',
-        FilterExpression: '#status = :status AND availableSeats >= :minSeats',
+        // Constrain to RIDE entities. GSI2 is overloaded across entity types
+        // (USER records also carry a GSI2PK), so without an explicit
+        // entityType guard a query can return non-ride items — including
+        // user records that contain sensitive fields such as passwordHash.
+        FilterExpression:
+          'entityType = :et AND #status = :status AND availableSeats >= :minSeats',
         ExpressionAttributeNames: {
           '#status': 'status',
         },
         ExpressionAttributeValues: {
+          ':et': 'RIDE',
           ':date': `DATE#${date}`,
           ':status': status,
           ':minSeats': minSeats,

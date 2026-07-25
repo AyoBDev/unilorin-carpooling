@@ -237,16 +237,25 @@ const rateLimiter = (opts = {}) => {
 // Pre-configured limiters for common endpoints
 // ─────────────────────────────────────────────
 
+/**
+ * Optional multiplier applied to every pre-configured limiter's ceiling.
+ * Defaults to 1 (production behaviour unchanged). Set RATE_LIMIT_MULTIPLIER
+ * to a large value in a load-testing environment to raise all ceilings
+ * without altering per-endpoint ratios. Never set this in production.
+ */
+const RL_MULTIPLIER = Math.max(1, parseInt(process.env.RATE_LIMIT_MULTIPLIER || '1', 10));
+const scale = (n) => n * RL_MULTIPLIER;
+
 /** General API limiter – 100 req / min */
 const apiLimiter = rateLimiter({
-  maxRequests: 100,
+  maxRequests: scale(100),
   windowMs: 60 * 1000,
   prefix: 'api',
 });
 
 /** Auth endpoints – 10 req / 15 min per IP (brute-force protection) */
 const authLimiter = rateLimiter({
-  maxRequests: 10,
+  maxRequests: scale(10),
   windowMs: 15 * 60 * 1000,
   prefix: 'auth',
   message: 'Too many authentication attempts. Please try again in 15 minutes.',
@@ -254,7 +263,7 @@ const authLimiter = rateLimiter({
 
 /** Strict login limiter – 5 attempts / 15 min */
 const loginLimiter = rateLimiter({
-  maxRequests: 5,
+  maxRequests: scale(5),
   windowMs: 15 * 60 * 1000,
   prefix: 'login',
   message:
@@ -279,7 +288,7 @@ const otpLimiter = rateLimiter({
 
 /** Booking creation limiter – 20 / min (prevent seat-hogging) */
 const bookingLimiter = rateLimiter({
-  maxRequests: 20,
+  maxRequests: scale(20),
   windowMs: 60 * 1000,
   prefix: 'booking',
   message: 'Too many booking requests. Please slow down.',
@@ -296,7 +305,7 @@ const sosLimiter = rateLimiter({
 
 /** Search limiter – 30 / min (heavier on the backend) */
 const searchLimiter = rateLimiter({
-  maxRequests: 30,
+  maxRequests: scale(30),
   windowMs: 60 * 1000,
   prefix: 'search',
   message: 'Too many search requests. Please try again shortly.',

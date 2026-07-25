@@ -13,7 +13,7 @@ const UserRepository = require('../../infrastructure/database/repositories/UserR
 const { logger } = require('../../shared/utils/logger');
 const {
   now,
-  parseDate,
+  dayjs,
   addMinutes,
   subtractMinutes,
   getDateOnly,
@@ -108,8 +108,19 @@ class MatchingService {
         );
       }
 
-      // Calculate time window
-      const requestedTime = parseDate(`${date}T${time}`);
+      // Calculate time window.
+      // Parse the "<date>T<time>" string with dayjs directly: the ISO 8601
+      // 'T' separator is not handled by the format-bound parseDate helper
+      // (whose DEFAULT_DATETIME_FORMAT is 'YYYY-MM-DD HH:mm:ss'), which would
+      // yield an invalid date and cause subtractMinutes/addMinutes to throw
+      // "Invalid time value" on toISOString().
+      const requestedTime = dayjs(`${date}T${time}`);
+      if (!requestedTime.isValid()) {
+        throw new BadRequestError(
+          'Invalid date or time format',
+          ERROR_CODES.INVALID_REQUEST,
+        );
+      }
       const timeWindowStart = subtractMinutes(requestedTime, timeFlexibilityMinutes / 2);
       const timeWindowEnd = addMinutes(requestedTime, timeFlexibilityMinutes / 2);
 
@@ -139,8 +150,11 @@ class MatchingService {
       // Sort by score (descending)
       scoredRides.sort((a, b) => b.matchScore - a.matchScore);
 
-      // Limit results
-      const topMatches = scoredRides.slice(0, MATCHING_CONFIG.maxResultsPerQuery);
+      // Limit results, then strip internal single-table attributes so the
+      // matched rides do not leak DynamoDB keys/GSI attributes to clients.
+      const topMatches = scoredRides
+        .slice(0, MATCHING_CONFIG.maxResultsPerQuery)
+        .map((r) => this._sanitizeMatchedRide(r));
 
       // Group by match quality
       const grouped = this._groupByMatchQuality(topMatches);
@@ -533,21 +547,109 @@ class MatchingService {
   async _getCandidateRides({ date, timeWindowStart, timeWindowEnd, minSeats }) {
     const rides = await this.rideRepository.findByDate(date);
 
-    return rides.filter((ride) => {
-      // Check status
-      if (ride.status !== 'active') return false;
+    return rides
+      .filter((ride) => {
+        // Check status
+        if (ride.status !== 'active') return false;
 
-      // Check seats
-      if (ride.availableSeats < minSeats) return false;
+        // Check seats
+        if (ride.availableSeats < minSeats) return false;
 
-      // Check time window
-      const rideTime = parseDate(`${date}T${ride.departureTime}`);
-      if (isBefore(rideTime, timeWindowStart) || isAfter(rideTime, timeWindowEnd)) {
-        return false;
-      }
+        // Check time window (parse ISO 'T'-separated datetime with dayjs)
+        const rideTime = dayjs(`${date}T${ride.departureTime}`);
+        if (!rideTime.isValid()) return false;
+        if (isBefore(rideTime, timeWindowStart) || isAfter(rideTime, timeWindowEnd)) {
+          return false;
+        }
 
-      return true;
-    });
+        return true;
+      })
+      .map((ride) => this._normalizeRideLocations(ride))
+      .filter((ride) => ride !== null);
+  }
+
+  /**
+   * Normalize a ride's location data into the flat shape the scoring
+   * pipeline expects: top-level `startLocation` / `endLocation` each with
+   * a `coordinates` array of [lat, lng].
+   *
+   * Persisted rides store locations nested under `route` with named
+   * `{ latitude, longitude }` properties, whereas the scoring code reads
+   * `ride.startLocation.coordinates[0]` / `[1]`. This helper bridges the
+   * two representations and tolerates either the nested/named form or the
+   * already-flat/array form. Rides whose coordinates cannot be resolved
+   * are dropped (returns null) rather than throwing.
+   * @param {Object} ride
+   * @returns {Object|null}
+   * @private
+   */
+  /**
+   * Strip internal single-table / sensitive attributes from a scored ride
+   * before it is returned to the client, while preserving legitimate ride
+   * and match fields (matchScore, matchDetails, route, startLocation, etc.).
+   * @param {Object} ride
+   * @returns {Object}
+   * @private
+   */
+  _sanitizeMatchedRide(ride) {
+    if (!ride || typeof ride !== 'object') return ride;
+    const {
+      PK,
+      SK,
+      GSI1PK,
+      GSI1SK,
+      GSI2PK,
+      GSI2SK,
+      GSI3PK,
+      GSI3SK,
+      GSI4PK,
+      GSI4SK,
+      entityType,
+      EntityType,
+      passwordHash,
+      refreshTokens,
+      emailVerificationToken,
+      verificationTokenExpiry,
+      ...safe
+    } = ride;
+    return safe;
+  }
+
+  _readCoordPair(loc) {
+    if (!loc) return null;
+    const c = loc.coordinates;
+    if (Array.isArray(c) && c.length >= 2) {
+      return [Number(c[0]), Number(c[1])];
+    }
+    if (c && typeof c === 'object' && c.latitude != null && c.longitude != null) {
+      return [Number(c.latitude), Number(c.longitude)];
+    }
+    if (loc.latitude != null && loc.longitude != null) {
+      return [Number(loc.latitude), Number(loc.longitude)];
+    }
+    return null;
+  }
+
+  _normalizeRideLocations(ride) {
+    const route = ride.route || {};
+    const startSrc = ride.startLocation || route.startLocation;
+    const endSrc = ride.endLocation || route.endLocation;
+
+    const startCoords = this._readCoordPair(startSrc);
+    const endCoords = this._readCoordPair(endSrc);
+
+    if (!startCoords || !endCoords) {
+      logger.warn('Skipping ride with unresolvable coordinates in matcher', {
+        rideId: ride.rideId,
+      });
+      return null;
+    }
+
+    return {
+      ...ride,
+      startLocation: { ...(startSrc || {}), coordinates: startCoords },
+      endLocation: { ...(endSrc || {}), coordinates: endCoords },
+    };
   }
 
   /**
@@ -625,8 +727,10 @@ class MatchingService {
    * @private
    */
   _calculateTimeScore(ride, requestedTime) {
-    const rideTime = parseDate(`${ride.departureDate}T${ride.departureTime}`);
-    const timeDiffMinutes = Math.abs(rideTime - requestedTime) / (1000 * 60);
+    const rideTime = dayjs(`${ride.departureDate}T${ride.departureTime}`);
+    if (!rideTime.isValid()) return 0;
+    // dayjs objects coerce to epoch-ms via valueOf() under subtraction.
+    const timeDiffMinutes = Math.abs(rideTime.valueOf() - dayjs(requestedTime).valueOf()) / (1000 * 60);
 
     // Normalize (0 diff = 1 score, 60 min diff = 0 score)
     return Math.max(0, 1 - timeDiffMinutes / MATCHING_CONFIG.defaultTimeWindowMinutes);
@@ -670,10 +774,9 @@ class MatchingService {
 
     if (ride.pickupPoints && ride.pickupPoints.length > 0) {
       closestDistance = ride.pickupPoints.reduce((closest, point) => {
-        const distance = this._calculateDistance(from, {
-          lat: point.coordinates[0],
-          lng: point.coordinates[1],
-        });
+        const coords = this._readCoordPair(point);
+        if (!coords) return closest;
+        const distance = this._calculateDistance(from, { lat: coords[0], lng: coords[1] });
         return distance < closest ? distance : closest;
       }, closestDistance);
     }
