@@ -37,6 +37,7 @@
 'use strict';
 
 const BrevoProvider = require('../../infrastructure/email/BrevoProvider');
+const SendGridProvider = require('../../infrastructure/email/SendGridProvider');
 const webpush = require('web-push');
 const { logger } = require('../../shared/utils/logger');
 const { withMiddleware } = require('../middleware/lambdaMiddleware');
@@ -51,15 +52,27 @@ if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
   );
 }
 
-// ─── Brevo Email Client (reused across invocations) ────
+// ─── Email Client (reused across invocations) ────
+// Prefer SendGrid when configured (SENDGRID_API_KEY), otherwise fall back to
+// Brevo. Both implement the same send() interface, so the rest of the handler
+// is provider-agnostic. `emailClient` is null when no provider is configured.
 
-const brevo = process.env.BREVO_API_KEY
-  ? new BrevoProvider({
-      apiKey: process.env.BREVO_API_KEY,
-      senderEmail: process.env.BREVO_SENDER_EMAIL || 'noreply@psride.ng',
-      senderName: process.env.BREVO_SENDER_NAME || 'PSRide',
+const emailClient = process.env.SENDGRID_API_KEY
+  ? new SendGridProvider({
+      apiKey: process.env.SENDGRID_API_KEY,
+      senderEmail: process.env.EMAIL_SENDER_EMAIL || process.env.SENDGRID_SENDER_EMAIL || 'noreply@psride.ng',
+      senderName: process.env.EMAIL_SENDER_NAME || process.env.SENDGRID_SENDER_NAME || 'PSRide',
     })
-  : null;
+  : process.env.BREVO_API_KEY
+    ? new BrevoProvider({
+        apiKey: process.env.BREVO_API_KEY,
+        senderEmail: process.env.BREVO_SENDER_EMAIL || 'noreply@psride.ng',
+        senderName: process.env.BREVO_SENDER_NAME || 'PSRide',
+      })
+    : null;
+
+// Backwards-compatible alias used by the delivery code below.
+const brevo = emailClient;
 
 
 // ─── Email Templates ────────────────────────────────────

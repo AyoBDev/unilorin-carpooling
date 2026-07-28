@@ -1115,30 +1115,43 @@ class NotificationService {
   }
 
   /**
-   * Send email via Brevo
-   * Requires env vars: BREVO_API_KEY, BREVO_SENDER_EMAIL
+   * Send email via the configured transactional provider.
+   * Prefers SendGrid (SENDGRID_API_KEY); falls back to Brevo (BREVO_API_KEY).
    * @private
    */
   async _sendEmailViaProvider(emailData) {
-    const apiKey = process.env.BREVO_API_KEY;
-    const senderEmail = process.env.BREVO_SENDER_EMAIL;
-    const senderName = process.env.BREVO_SENDER_NAME || 'PSRide';
+    let provider = null;
 
-    if (!apiKey || !senderEmail) {
-      logger.warn('BREVO_API_KEY or BREVO_SENDER_EMAIL not set — skipping real email send', {
+    if (process.env.SENDGRID_API_KEY) {
+      const SendGridProvider = require('../../infrastructure/email/SendGridProvider');
+      provider = new SendGridProvider({
+        apiKey: process.env.SENDGRID_API_KEY,
+        senderEmail:
+          process.env.EMAIL_SENDER_EMAIL || process.env.SENDGRID_SENDER_EMAIL,
+        senderName:
+          process.env.EMAIL_SENDER_NAME || process.env.SENDGRID_SENDER_NAME || 'PSRide',
+      });
+    } else if (process.env.BREVO_API_KEY && process.env.BREVO_SENDER_EMAIL) {
+      const BrevoProvider = require('../../infrastructure/email/BrevoProvider');
+      provider = new BrevoProvider({
+        apiKey: process.env.BREVO_API_KEY,
+        senderEmail: process.env.BREVO_SENDER_EMAIL,
+        senderName: process.env.BREVO_SENDER_NAME || 'PSRide',
+      });
+    }
+
+    if (!provider) {
+      logger.warn('No email provider configured — skipping real email send', {
         template: emailData.template,
         to: emailData.to,
       });
       return { messageId: `skipped_${randomUUID()}` };
     }
 
-    const BrevoProvider = require('../../infrastructure/email/BrevoProvider');
-    const brevo = new BrevoProvider({ apiKey, senderEmail, senderName });
-
     const htmlContent = this._buildEmailHtml(emailData.template, emailData.data);
     const textContent = this._buildEmailText(emailData.template, emailData.data);
 
-    const result = await brevo.send({
+    const result = await provider.send({
       to: emailData.to,
       subject: emailData.subject,
       htmlContent,

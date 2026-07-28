@@ -12,12 +12,14 @@
  */
 
 const { AuthService } = require('../../core/services');
+const NotificationService = require('../../core/services/NotificationService');
 const { success, created } = require('../../shared/utils/response');
 const { logger } = require('../../shared/utils/logger');
 
 class AuthController {
   constructor() {
     this.authService = new AuthService();
+    this.notificationService = new NotificationService();
 
     // Bind all methods to preserve `this` context in Express routes
     this.register = this.register.bind(this);
@@ -62,6 +64,26 @@ class AuthController {
         userId: result.user.userId,
         role: result.user.role,
       });
+
+      // Send the verification email. This is awaited (not fire-and-forget):
+      // on Lambda the execution environment is frozen once the HTTP response
+      // is sent, so any un-awaited async work is suspended and would never
+      // complete. Awaiting guarantees the send finishes within the invocation.
+      // A mail-delivery failure must not fail the registration, so it is
+      // caught and logged; the user can also POST /auth/resend-verification.
+      if (result.verificationToken) {
+        try {
+          await this.notificationService.sendVerificationEmail(
+            result.user,
+            result.verificationToken,
+          );
+        } catch (err) {
+          logger.error('Failed to send verification email at registration', {
+            userId: result.user.userId,
+            error: err.message,
+          });
+        }
+      }
 
       const responseData = {
         user: result.user,
