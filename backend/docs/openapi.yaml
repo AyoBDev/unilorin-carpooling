@@ -12,8 +12,8 @@ info:
     Admin registration requires a master secret or an invite code from an existing admin.
 
     **Dev Admin Credentials:**
-    - Email: `testadmin@psride.ng`
-    - Password: `AdminPass123!`
+    - Email: `ayobamitunmise99@gmail.com`
+    - Password: `PSRide@Admin2026!`
     - Admin Registration Secret: `psride-admin-dev-2026`
 
     Tokens expire based on `JWT_EXPIRY` config. Use `/auth/refresh-token` with a refresh token to get a new access token.
@@ -3624,6 +3624,77 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /admin/dashboard/counts:
+    get:
+      tags: [Admin]
+      summary: Get dashboard entity counts
+      description: >
+        Returns total counts for every entity type in a single call, for admin
+        dashboard cards. Results are cached for 5 minutes.
+      operationId: getDashboardCounts
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Dashboard counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string, example: Dashboard counts }
+                  data:
+                    type: object
+                    properties:
+                      counts:
+                        type: object
+                        properties:
+                          generatedAt: { type: string, example: '2026-07-29 11:58:39' }
+                          users:
+                            type: object
+                            properties:
+                              total: { type: integer, example: 3228 }
+                              drivers: { type: integer, example: 2 }
+                              verifiedDrivers: { type: integer, example: 2 }
+                              verified: { type: integer, example: 1 }
+                              active: { type: integer, example: 3228 }
+                              byRole:
+                                type: object
+                                additionalProperties: { type: integer }
+                                example: { staff: 3194, student: 32, admin: 2 }
+                          rides:
+                            type: object
+                            properties:
+                              total: { type: integer, example: 4 }
+                          bookings:
+                            type: object
+                            properties:
+                              total: { type: integer, example: 0 }
+                          vehicles:
+                            type: object
+                            properties:
+                              total: { type: integer, example: 4 }
+                          notifications:
+                            type: object
+                            properties:
+                              total: { type: integer, example: 16 }
+                          supportTickets:
+                            type: object
+                            properties:
+                              total: { type: integer, example: 2 }
+                              open: { type: integer, example: 0 }
+                          sosAlerts:
+                            type: object
+                            properties:
+                              total: { type: integer, example: 1 }
+                              active: { type: integer, example: 1 }
+                  timestamp: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /admin/reports/cash-collection:
     get:

@@ -209,22 +209,26 @@ class AuthController {
    * @param {Function} next - Express next middleware
    */
   async forgotPassword(req, res) {
+    const enumerationSafeMessage =
+      'If an account exists with that email, a password reset link has been sent.';
+
     try {
       const { email } = req.body;
 
-      await this.authService.requestPasswordReset(email);
+      const result = await this.authService.requestPasswordReset(email);
+
+      const responseData = { sent: result.sent };
+
+      // In non-production, include token so devs can reset without email access
+      if (process.env.NODE_ENV !== 'production' && result.resetToken) {
+        responseData.resetToken = result.resetToken;
+      }
 
       // Always return success to prevent email enumeration
-      return success(
-        res,
-        'If an account exists with that email, a password reset link has been sent.',
-      );
+      return success(res, enumerationSafeMessage, responseData);
     } catch (error) {
       // Don't leak whether email exists
-      return success(
-        res,
-        'If an account exists with that email, a password reset link has been sent.',
-      );
+      return success(res, enumerationSafeMessage);
     }
   }
 
@@ -234,15 +238,16 @@ class AuthController {
    *
    * @param {Object} req - Express request
    * @param {string} req.body.token - Password reset token
-   * @param {string} req.body.newPassword - New password
+   * @param {string} req.body.password - New password
    * @param {Object} res - Express response
    * @param {Function} next - Express next middleware
    */
   async resetPassword(req, res, next) {
     try {
-      const { token, newPassword } = req.body;
+      // Validator (resetPassword schema) exposes the new password as `password`.
+      const { token, password } = req.body;
 
-      await this.authService.resetPassword(token, newPassword);
+      await this.authService.resetPassword(token, password);
 
       return success(res, 'Password reset successfully. Please login with your new password.');
     } catch (error) {

@@ -31,6 +31,7 @@ class ReportController {
     this.getCashReconciliation = this.getCashReconciliation.bind(this);
     this.getBookingSummary = this.getBookingSummary.bind(this);
     this.getPlatformStatistics = this.getPlatformStatistics.bind(this);
+    this.getDashboardCounts = this.getDashboardCounts.bind(this);
     this.getDriverLeaderboard = this.getDriverLeaderboard.bind(this);
     this.getUserGrowth = this.getUserGrowth.bind(this);
     this.getRideAnalytics = this.getRideAnalytics.bind(this);
@@ -161,6 +162,20 @@ class ReportController {
       const stats = await this.reportingService.getPlatformAnalytics();
 
       return success(res, 'Platform statistics', { statistics: stats });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  /**
+   * Admin: Dashboard entity counts
+   * GET /api/v1/admin/dashboard/counts
+   */
+  async getDashboardCounts(req, res, next) {
+    try {
+      const counts = await this.reportingService.getDashboardCounts();
+
+      return success(res, 'Dashboard counts', { counts });
     } catch (error) {
       return next(error);
     }

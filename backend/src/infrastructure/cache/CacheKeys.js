@@ -85,6 +85,7 @@ const TTL = {
   CASH_COLLECTION: 5 * 60, // 5 minutes
   DRIVER_SUMMARY: 10 * 60, // 10 minutes
   PLATFORM_STATS: 15 * 60, // 15 minutes
+  DASHBOARD_COUNTS: 5 * 60, // 5 minutes (admin dashboard cards)
 
   // Safety
   SOS_ALERT: 0, // No cache (real-time)
@@ -194,6 +195,7 @@ const CacheKeys = {
     driverSummary: (driverId, period) => `${NAMESPACES.REPORT}:driver:${driverId}:${period}`,
     platformStats: (date) => `${NAMESPACES.REPORT}:platform:${date}`,
     bookingSummary: (userId, period) => `${NAMESPACES.REPORT}:booking:${userId}:${period}`,
+    dashboardCounts: () => `${NAMESPACES.REPORT}:dashboard:counts`,
   },
 
   // ---------- Rate Limiting ----------

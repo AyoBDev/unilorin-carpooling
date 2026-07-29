@@ -11,6 +11,8 @@
 const BookingRepository = require('../../infrastructure/database/repositories/BookingRepository');
 const RideRepository = require('../../infrastructure/database/repositories/RideRepository');
 const UserRepository = require('../../infrastructure/database/repositories/UserRepository');
+const cacheService = require('../../infrastructure/cache/CacheService');
+const { CacheKeys, TTL } = require('../../infrastructure/cache/CacheKeys');
 const { logger } = require('../../shared/utils/logger');
 const {
   formatDate,
@@ -541,6 +543,59 @@ class ReportingService {
   }
 
   // ==================== Platform Analytics (Admin) ====================
+
+  /**
+   * Dashboard entity counts — lightweight totals for every entity type in one
+   * table scan. Intended for admin dashboard cards (not period-scoped).
+   *
+   * @returns {Promise<Object>} Counts per entity, e.g.
+   *   { users: { total, drivers, verifiedDrivers, verified, active, byRole },
+   *     rides, bookings, vehicles, notifications, supportTickets, sosAlerts }
+   */
+  async getDashboardCounts() {
+    logger.info('Generating dashboard counts', { action: 'DASHBOARD_COUNTS' });
+
+    // Cache the full table scan for a short window so the dashboard doesn't
+    // re-scan on every load. Degrades gracefully when Redis is unavailable.
+    const raw = await cacheService.getOrSet(
+      CacheKeys.report.dashboardCounts(),
+      () => this.userRepository.countEntities(),
+      TTL.DASHBOARD_COUNTS,
+    );
+
+    const get = (type, key = 'total') => (raw[type] && raw[type][key]) || 0;
+    const rolesFor = (type) =>
+      Object.entries(raw[type] || {})
+        .filter(([k]) => k.startsWith('role_'))
+        .reduce((acc, [k, v]) => {
+          acc[k.replace('role_', '')] = v;
+          return acc;
+        }, {});
+
+    return {
+      generatedAt: formatDate(now()),
+      users: {
+        total: get('USER'),
+        drivers: get('USER', 'drivers'),
+        verifiedDrivers: get('USER', 'verifiedDrivers'),
+        verified: get('USER', 'verified'),
+        active: get('USER', 'active'),
+        byRole: rolesFor('USER'),
+      },
+      rides: { total: get('RIDE') },
+      bookings: { total: get('BOOKING') },
+      vehicles: { total: get('VEHICLE') },
+      notifications: { total: get('NOTIFICATION') },
+      supportTickets: {
+        total: get('SUPPORT_TICKET'),
+        open: get('SUPPORT_TICKET', 'open'),
+      },
+      sosAlerts: {
+        total: get('SOS_ALERT'),
+        active: get('SOS_ALERT', 'active'),
+      },
+    };
+  }
 
   /**
    * Get platform analytics

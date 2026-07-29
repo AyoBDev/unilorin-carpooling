@@ -1141,13 +1141,18 @@ class UserRepository {
   }
 
   async storePasswordResetToken(userId, tokenData) {
+    // Accept both the verify-email token shape ({ token, expiresAt }) and the
+    // password-reset service shape ({ resetToken, resetExpiry }).
+    const token = tokenData.token ?? tokenData.resetToken;
+    const expiry = tokenData.expiresAt ?? tokenData.resetExpiry;
+
     await docClient.send(new UpdateCommand({
       TableName: this.tableName,
       Key: this._generateKeys(userId),
       UpdateExpression: 'SET passwordResetToken = :token, passwordResetExpiry = :expiry, updatedAt = :now',
       ExpressionAttributeValues: {
-        ':token': tokenData.token,
-        ':expiry': tokenData.expiresAt,
+        ':token': token,
+        ':expiry': expiry,
         ':now': new Date().toISOString(),
       },
     }));
@@ -1445,6 +1450,81 @@ class UserRepository {
       return handleDynamoDBError(error, 'FindAllUsers');
     }
   }
+  /**
+   * Count all entities in the table, grouped by entity type, in a single
+   * table scan. Projection-only (PK + type attributes + a handful of flags
+   * used for sub-counts) to keep the scan cheap. Used by the admin dashboard.
+   *
+   * @returns {Promise<Object>} Raw tallies keyed by normalized entity type.
+   */
+  async countEntities() {
+    // Normalize the mixed-casing entity type values that exist in the table
+    // (e.g. 'USER', 'RIDE', 'Notification', 'Vehicle', 'SUPPORT_TICKET').
+    const normalize = (raw) => (raw || 'UNKNOWN').toUpperCase();
+
+    const counts = {};
+    const bump = (type, key = 'total') => {
+      counts[type] = counts[type] || {};
+      counts[type][key] = (counts[type][key] || 0) + 1;
+    };
+
+    let ExclusiveStartKey;
+    try {
+      do {
+        const result = await docClient.send(
+          new ScanCommand({
+            TableName: this.tableName,
+            // Both attribute names are present in the table across entity types.
+            ProjectionExpression:
+              'entityType, EntityType, isDriver, driverVerificationStatus, driverVerified, isVerified, isActive, #s, #r',
+            ExpressionAttributeNames: { '#s': 'status', '#r': 'role' },
+            ExclusiveStartKey,
+          }),
+        );
+
+        (result.Items || []).forEach((item) => {
+          const type = normalize(item.entityType || item.EntityType);
+          bump(type);
+
+          if (type === 'USER') {
+            const role = (item.role || '').toLowerCase();
+            if (role) bump('USER', `role_${role}`);
+            if (item.isDriver) bump('USER', 'drivers');
+            if (
+              item.isDriver &&
+              (item.driverVerified === true ||
+                item.driverVerificationStatus === 'verified')
+            ) {
+              bump('USER', 'verifiedDrivers');
+            }
+            if (item.isVerified) bump('USER', 'verified');
+            if (item.isActive !== false) bump('USER', 'active');
+          }
+
+          if (type === 'SUPPORT_TICKET') {
+            const status = (item.status || '').toLowerCase();
+            if (status && status !== 'closed' && status !== 'resolved') {
+              bump('SUPPORT_TICKET', 'open');
+            }
+          }
+
+          if (type === 'SOS_ALERT') {
+            const status = (item.status || '').toLowerCase();
+            if (status && status !== 'resolved' && status !== 'closed') {
+              bump('SOS_ALERT', 'active');
+            }
+          }
+        });
+
+        ExclusiveStartKey = result.LastEvaluatedKey;
+      } while (ExclusiveStartKey);
+
+      return counts;
+    } catch (error) {
+      return handleDynamoDBError(error, 'CountEntities');
+    }
+  }
+
   /**
    * Get platform-wide user statistics — for ReportingService
    */

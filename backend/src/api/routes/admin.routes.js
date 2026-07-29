@@ -61,6 +61,10 @@ router.post('/support/tickets/:ticketId/respond', SupportController.adminRespond
 router.put('/support/tickets/:ticketId/status', SupportController.adminUpdateStatus);
 router.put('/support/tickets/:ticketId/assign', SupportController.adminAssign);
 
+// ─── DASHBOARD ─────────────────────────────────────────────────
+
+router.get('/dashboard/counts', ReportController.getDashboardCounts);
+
 // ─── REPORTS ───────────────────────────────────────────────────
 
 router.get('/reports/cash-collection', ReportController.getDailyCashCollection);
